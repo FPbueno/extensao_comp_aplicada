@@ -51,6 +51,8 @@ source/                   # serviço back (Flask)
   config/config.yaml      # configuração do back (rotas, autores, system_prompt...)
   services/data_scraping.py  # scraping do BibDigital (DataScraping)
   services/llm.py         # cliente do serviço llm (LLMService)
+  services/file_reader.py # PDF -> .txt, com OCR de páginas escaneadas (FileReader)
+  data/                   # PDFs de artigos que só existem em PDF, e os .txt gerados
   Dockerfile, requirements.txt
 web/                      # serviço front (React + Vite)
   nginx.conf, Dockerfile  # build multi-stage: node:22-slim -> nginx:1.30-alpine
@@ -106,6 +108,21 @@ Pelo front, as mesmas rotas ficam em `/api/scrapping` e `/api/simplify`. Cada ar
 - Para cada artigo novo, baixa a página de metadados completos, de onde saem a lista completa de autores, o DOI e o resumo (`abstract`).
 - É **lento**: a busca completa dos 8 autores do config leva cerca de 100 s (medido em out/2026; até ~35 s para um único autor). Não chame em loop; o `app.py` guarda o resultado em cache e o front compartilha uma única requisição entre montagens (StrictMode).
 - Muitos resumos estão em inglês; o `system_prompt` pede a resposta sempre em português.
+
+## Conversão de PDFs em texto (`source/services/file_reader.py`)
+
+Alguns artigos do hub só existem em PDF. O `FileReader` gera um `.txt` de mesmo nome, ao lado de cada PDF, para servir de entrada ao LLM:
+
+```bash
+cd source && python -m services.file_reader          # todos os PDFs de source/data/
+python -m services.file_reader data/x.pdf --sobrescrever   # um arquivo, refazendo o .txt
+```
+
+- **Texto digital:** extraído pelo `pymupdf4llm` (vem com o PyMuPDF 2.x), que usa um modelo de layout (ONNX) para a ordem de leitura e para descartar cabeçalhos e rodapés. O texto de figuras é descartado, porque mapas e fotos só geram lixo.
+- **Páginas escaneadas:** passam por OCR com o Tesseract **embutido no PyMuPDF**, sem instalar nada no sistema. Os modelos `tessdata_fast` (por+eng, ~6 MB) são baixados na primeira vez para `~/.cache/hub_queimadas/tessdata`, ou lidos de `TESSDATA_PREFIX`. O OCR roda em paralelo, uma página por processo, a ~9 s por página. Páginas deitadas ou de cabeça para baixo são detectadas e giradas.
+- **Escolha do modelo de OCR** (testado em nov/2026, num scan de 1986 a 96 dpi e em páginas degradadas de propósito): o `tessdata_fast` errou 5–9% das palavras, o mesmo que o `tessdata_best`, acertou mais acentos em português e foi 5× mais rápido. O RapidOCR foi pior no texto datilografado (troca `l`/`I`/`1`).
+- **Armadilha:** o modelo de layout apaga o texto invisível (a camada de OCR) de qualquer página que também tenha texto visível. Por isso cada página que passa por OCR é **substituída** pela versão "imagem + texto do OCR", e não sobreposta. Pelo mesmo motivo, só são tratadas como scan as páginas com menos de 200 caracteres de texto digital; se houver algum texto, a imagem precisa cobrir 90% da página.
+- `--forcar-ocr` refaz todas as páginas por OCR, para PDFs cujo texto digital sai embaralhado. O relatório avisa quando o texto final parece ilegível, com base na proporção de palavras funcionais (de, que, the, of…).
 
 ## Identidade visual (front)
 
