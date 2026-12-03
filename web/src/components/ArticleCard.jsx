@@ -8,6 +8,8 @@ import {
 } from '@fortawesome/free-solid-svg-icons'
 import {
   displayName,
+  fileFormatInfo,
+  isFromCollection,
   isProgramResearcher,
   isRestricted,
   referenceTypeInfo,
@@ -21,6 +23,7 @@ export default function ArticleCard({ article, onOpen }) {
   const type = referenceTypeInfo(article.reference_type)
   const authors = splitAuthors(article.authors)
   const hiddenAuthors = authors.length - VISIBLE_AUTHORS
+  const file = isFromCollection(article) ? fileFormatInfo(article) : null
 
   return (
     <article className={styles.card}>
@@ -39,11 +42,23 @@ export default function ArticleCard({ article, onOpen }) {
             )}
           </span>
         </div>
-        {article.abstract && (
-          <span className={styles.aiTag} title="Explicação simplificada com IA disponível">
-            <FontAwesomeIcon icon={faWandMagicSparkles} /> IA
-          </span>
-        )}
+        <div className={styles.tags}>
+          {(article.simplified || article.abstract) && (
+            <span className={styles.aiTag} title="Explicação simplificada com IA disponível">
+              <FontAwesomeIcon icon={faWandMagicSparkles} /> IA
+            </span>
+          )}
+          {file && (
+            <span
+              className={styles.fileTag}
+              title={`Transcrito de um documento em ${file.name} do acervo do programa`}
+            >
+              <FontAwesomeIcon icon={file.icon} />
+              <span className="visually-hidden">Transcrito de </span>
+              {file.label}
+            </span>
+          )}
+        </div>
       </div>
 
       <h3 className={styles.title}>{article.title}</h3>

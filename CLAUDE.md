@@ -26,7 +26,10 @@ Três serviços no `docker-compose.yml`:
 
 ```
 navegador ──> front (nginx :80) ──/api/*──> back (Flask :5555) ──> llm (llama.cpp :8080)
-                                                  └──> BibDigital/INPE (scraping)
+                                                  ├──> BibDigital/INPE (scraping)
+                                                  └──> data/catalogo_publicacoes.json
+                                                          ↑ gerado por `python -m services.publications`
+                                                            (acervo de PDFs do programa + llm)
 ```
 
 | Serviço | Pasta | Tecnologia | Porta interna | Porta no host |
@@ -37,6 +40,7 @@ navegador ──> front (nginx :80) ──/api/*──> back (Flask :5555) ─�
 
 - O navegador só fala com o `front`. O nginx serve o build do React e repassa `/api/*` para `http://back:5555/*`, então não há CORS nem URL de API fixa no código do front.
 - O `back` concentra a lógica: o scraping do BibDigital e o pipeline de simplificação (prompts).
+- O hub tem **duas fontes** de publicações: o BibDigital (scraping a cada consulta, com cache) e o **acervo de documentos do programa**, processado antes, em lote, pelo pipeline `services/publications.py` (veja abaixo). O front mostra as duas juntas, deduplicadas por DOI ou título.
 - O `llm` é só o runtime de inferência, com API compatível com a da OpenAI (`POST /v1/chat/completions`). Para trocar de servidor (Ollama, vLLM, API externa), basta mudar `LLM_SERVICE_URL`.
 - O modelo (por padrão `Qwen/Qwen2.5-1.5B-Instruct-GGUF`, arquivo `qwen2.5-1.5b-instruct-q4_k_m.gguf`) é baixado do Hugging Face na primeira subida e fica no volume `llm-cache`. Para trocar de modelo, use `LLM_MODEL_REPO`/`LLM_MODEL_FILE` no `.env`, e não o `config.yaml`.
 - A porta 5555 **não** é publicada no host, porque nesta máquina ela já é usada por um processo do VS Code. Por isso o back aparece em `localhost:5000`.
@@ -45,14 +49,19 @@ navegador ──> front (nginx :80) ──/api/*──> back (Flask :5555) ─�
 
 ```
 docker-compose.yml        # orquestra front, back e llm
+atualizar_acervo.sh       # baixa e processa o acervo de documentos do programa
 .env.example              # portas e modelo (copie para .env para sobrescrever)
 source/                   # serviço back (Flask)
   app.py                  # rotas; lê config/config.yaml via get_params()
   config/config.yaml      # configuração do back (rotas, autores, system_prompt...)
   services/data_scraping.py  # scraping do BibDigital (DataScraping)
   services/llm.py         # cliente do serviço llm (LLMService)
-  services/file_reader.py # PDF -> .txt, com OCR de páginas escaneadas (FileReader)
-  data/                   # PDFs de artigos que só existem em PDF, e os .txt gerados
+  services/file_reader.py # PDF/HTML/Word -> .txt, com OCR de páginas escaneadas (FileReader)
+  services/publications.py   # pipeline do acervo: baixa, extrai, resume e simplifica (CLI)
+  services/catalog.py     # leitura/gravação do catálogo do acervo (PublicationsCatalog)
+  data/catalogo_publicacoes.json  # catálogo do acervo, gerado pelo pipeline (versionado)
+  data/publicacoes/       # documentos baixados do acervo e textos extraídos (fora do git)
+  data/                   # PDFs avulsos de teste e os .txt gerados
   Dockerfile, requirements.txt
 web/                      # serviço front (React + Vite)
   nginx.conf, Dockerfile  # build multi-stage: node:22-slim -> nginx:1.30-alpine
@@ -91,8 +100,10 @@ Os erros usam o formato `{"error": "<mensagem em português>"}`, com status 400 
 |---|---|---|
 | `POST /scrapping` | `{"authors": [...]}` (opcional; padrão `queimadas_authors`) | `{"total", "articles": [...]}` |
 | `POST /simplify` | `{"title", "text"}` | `{"simplified"}` |
+| `GET /publicacoes` | — | `{"total", "articles": [...]}` (catálogo do acervo) |
+| `GET /publicacoes/arquivo/<arquivo>` | — | o documento original, como download (só arquivos do catálogo) |
 
-Pelo front, as mesmas rotas ficam em `/api/scrapping` e `/api/simplify`. Cada artigo tem `citation_key`, `reference_type` (tipos do BibDigital, ex.: `Journal Article`), `authors` (`"Sobrenome, Nome; ..."`), `year`, `title`, `link`, `identifier`, `doi`, `abstract` (pode ser `null`), `matched_authors` (quais autores do config deram match) e `source`.
+Pelo front, as mesmas rotas ficam em `/api/scrapping`, `/api/simplify`, `/api/publicacoes` e `/api/publicacoes/arquivo/...`. Cada artigo tem `citation_key`, `reference_type` (tipos do BibDigital, ex.: `Journal Article`), `authors` (`"Sobrenome, Nome; ..."`), `year`, `title`, `link`, `identifier`, `doi`, `abstract` (pode ser `null`), `matched_authors` (quais autores do config deram match) e `source`. Os do acervo (`source: "acervo_queimadas"`) trazem também `file`, `format`, `citation` (referência ABNT), `category`, `summary` (resumo técnico gerado pelo LLM quando não há `abstract`), `summary_source`, `simplified` (explicação já pronta), `status` (`ok` ou `sem_texto`) e, calculados na hora pela rota, `downloadable` e `size` (o arquivo está em `data/publicacoes/`?).
 
 ## Configuração do back
 
@@ -106,12 +117,39 @@ Pelo front, as mesmas rotas ficam em `/api/scrapping` e `/api/simplify`. Cada ar
 
 - Para cada autor, busca pelo primeiro nome **e** pelo sobrenome, porque cada busca só retorna os 10 resultados mais recentes e nomes comuns enterram os artigos certos. Depois valida sobrenome + inicial (`_author_matches`) e deduplica por DOI.
 - Para cada artigo novo, baixa a página de metadados completos, de onde saem a lista completa de autores, o DOI e o resumo (`abstract`).
-- É **lento**: a busca completa dos 8 autores do config leva cerca de 100 s (medido em out/2026; até ~35 s para um único autor). Não chame em loop; o `app.py` guarda o resultado em cache e o front compartilha uma única requisição entre montagens (StrictMode).
+- É **lento**: a busca completa dos 8 autores do config leva cerca de 100 s (medido em out/2026; até ~35 s para um único autor). Não chame em loop; o `app.py` guarda o resultado em cache e o front compartilha uma única requisição entre montagens (StrictMode). Para o primeiro visitante não esperar depois de um restart, o `app.py` faz a raspagem padrão em segundo plano assim que sobe (`warm_scrap_cache`); requisições que chegam no meio dela esperam a mesma raspagem (`scrap_lock`), em vez de começar outra. Enquanto isso, o front já mostra as publicações do acervo, com um aviso de que as do BibDigital ainda estão chegando.
 - Muitos resumos estão em inglês; o `system_prompt` pede a resposta sempre em português.
+
+## Acervo do programa (`source/services/publications.py`)
+
+O portal do BDQueimadas lista as "Produções Técnicas e Científicas" como arquivos soltos em <https://dataserver-coids.inpe.br/queimadas/queimadas/Publicacoes-Impacto/documentos/>: são ~380 arquivos (~620 MB), de 1986 até hoje, quase todos PDF, mais alguns `.htm`, `.mht`, `.doc`, `.docx` e imagens. O pipeline transforma esse acervo em publicações do hub, que aparecem junto com as do BibDigital. **Por enquanto ele roda à mão** (a ideia é depois disparar sozinho quando a pasta mudar).
+
+O jeito mais simples é o script da raiz, que sobe o LLM se preciso, usa a `venv/` (ou o `python3`) e grava um log em `source/data/publicacoes/logs/`. Ele primeiro baixa **todos** os arquivos que faltam e depois processa tudo o que ainda não está no catálogo:
+
+```bash
+./atualizar_acervo.sh                             # baixa tudo e processa tudo (horas na 1ª vez)
+./atualizar_acervo.sh --so-baixar                 # só baixa (não precisa do LLM)
+./atualizar_acervo.sh --limite 10                 # processa no máximo 10 documentos
+./atualizar_acervo.sh ARQUIVO.pdf                 # só estes documentos
+./atualizar_acervo.sh --sem-download              # só o que já está em data/publicacoes/
+./atualizar_acervo.sh --refazer                   # reprocessa (ex.: depois de trocar o modelo ou um prompt)
+./atualizar_acervo.sh --so-metadados              # só recalcula título, autores, ano e tipo (minutos, sem refazer resumos)
+```
+
+Os argumentos são os de `cd source && python -m services.publications` (veja `--help`). Enquanto o pipeline roda, o LLM fica ocupado, e as explicações geradas sob demanda no hub (`/simplify`, para o BibDigital) esperam na fila.
+
+- **Incremental:** o catálogo é salvo a cada documento (pode interromper com Ctrl+C) e só é refeito o que é novo ou cujo arquivo mudou (sha256). Uma trava (`data/publicacoes/.atualizacao.lock`) impede duas atualizações ao mesmo tempo, que gravariam o catálogo uma por cima da outra. Depois de mexer na leitura da bibliografia ou na busca de títulos, use `--so-metadados` em vez de `--refazer`. Falhas (LLM fora do ar, `.doc` sem antiword) não são gravadas e são tentadas de novo na próxima rodada. Arquivos idênticos ficam marcados como `duplicado`.
+- **Metadados:** vêm da bibliografia oficial do programa (`pub_queimadas.pdf`, no mesmo diretório, padrão ABNT), que liga ~287 dos ~370 documentos a autores, título, ano, DOI e seção (a seção vira o `reference_type`). A bibliografia tem erros de digitação e links cortados, e o parser (`Bibliography`) tolera os mais comuns. Para os outros documentos: título dos metadados do PDF, extraído pelo LLM ou a primeira linha com cara de título (cada um só é aceito se aparecer no texto; senão, o nome do arquivo), ano do nome do arquivo ou do título, pesquisadores pelo sobrenome no nome do arquivo ou pelo nome no começo do texto.
+- **Resumo:** se o documento tem um resumo dos autores ("RESUMO:", "Abstract.", ou a tabela "A B S T R A C T" da Elsevier), ele é usado como está (`abstract`). Artigos no formato da Nature, com o resumo sem título, não são detectados e caem no resumo pelo LLM. Senão, o LLM resume em partes (`summary`): até 2 trechos de 7.000 caracteres do começo e 1 do fim, já sem as referências, e depois junta os resumos parciais. A explicação simplificada (`simplified`) parte de um dos dois. `summary_source` diz qual foi a base, e o front identifica tudo o que foi gerado por IA.
+- **Sem texto aproveitável** (pôster só com figuras, scan ilegível): entra no catálogo com `status: "sem_texto"` e aparece no hub só com metadados e link. Imagens (`.jpg`, `.gif`) e as próprias bibliografias (`publications_ignore`) ficam de fora.
+- **Tempo:** ~20 s por trecho mandado ao LLM; um documento com resumo dos autores leva ~15 s, e um sem resumo ~1,5–2 min, mais o OCR dos scans (~9 s por página, em paralelo).
+- **Docker:** o back monta `./source/data` como volume somente leitura e relê o catálogo quando ele muda, sem rebuild nem restart. O download dos documentos no hub sai dessa pasta.
+- **No front:** os documentos do acervo têm um selo discreto com o formato de origem (PDF, DOCX, HTML) no card e, no modal, uma faixa "Documento original" com o botão de baixar. O catálogo tem um filtro por fonte (BibDigital ou acervo).
+- `.doc` (Word 97-2003) precisa do `antiword` instalado (`sudo apt install antiword`); sem ele, esses 3 arquivos ficam como falha.
 
 ## Conversão de PDFs em texto (`source/services/file_reader.py`)
 
-Alguns artigos do hub só existem em PDF. O `FileReader` gera um `.txt` de mesmo nome, ao lado de cada PDF, para servir de entrada ao LLM:
+Alguns artigos do hub só existem em PDF. O `FileReader` gera um `.txt` de mesmo nome, ao lado de cada PDF, para servir de entrada ao LLM. Ele também lê `.htm`/`.html`/`.mht` (BeautifulSoup) e `.docx`/`.doc` (`read_document`):
 
 ```bash
 cd source && python -m services.file_reader          # todos os PDFs de source/data/
@@ -146,7 +184,8 @@ Ela é baseada no portal <https://data.inpe.br/queimadas/> e no Guia de Estilo o
 
 ## Próximos passos sugeridos
 
-- **Persistência e pré-processamento:** salvar o catálogo e as explicações geradas (JSON ou SQLite) e processá-los em lote, em vez de fazer o scraping e a geração a cada requisição. A proposta prevê projetos "já processados"; hoje `/simplify` aceita texto livre e gera sob demanda.
+- **Persistência e pré-processamento:** o acervo do programa já é processado em lote (`services/publications.py`). Falta fazer o mesmo com o BibDigital, que ainda faz o scraping na consulta e gera a explicação sob demanda em `/simplify`.
+- **Acervo automático:** disparar o pipeline sozinho quando houver documento novo (observar `data/publicacoes/` ou consultar o diretório do INPE periodicamente).
 - **Qualidade do pipeline:** o modelo de 1.5B (Q4) gera em ~7 s, mas erra termos técnicos (*lightning* virou "estrelas" ou "trovões" em vez de "raios") e ignora o formato pedido (devolve um parágrafo único e longo). Vale testar modelos maiores (Qwen2.5 3B/7B Instruct), saída estruturada (objetivo / como foi feito / por que importa) com `response_format` JSON schema do llama.cpp, métricas de legibilidade e fidelidade, e revisão humana.
 - **Curadoria:** incluir projetos além de artigos (relatórios, sistemas) e permitir a revisão dos textos pelos pesquisadores.
 - **Integração ao BDQueimadas:** `base` configurável no Vite para servir em um subcaminho, e cabeçalho/rodapé reais do portal (`components/loader.js`).

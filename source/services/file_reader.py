@@ -1,30 +1,39 @@
 """
 Converte PDFs (artigos, relatórios, laudos) em texto puro, para servir de
-entrada ao pipeline de simplificação com LLM.
+entrada ao pipeline de simplificação com LLM. Também lê os outros formatos que
+aparecem no acervo do programa: páginas HTML (.htm, .html, .mht) e documentos
+do Word (.docx e, se o antiword estiver instalado, .doc).
 
 Uso, a partir de source/:
-    python -m services.file_reader                  # todos os PDFs de source/data/
-    python -m services.file_reader data/artigo.pdf  # PDFs ou pastas específicos
+    python -m services.file_reader                  # todos os documentos de source/data/
+    python -m services.file_reader data/artigo.pdf  # documentos ou pastas específicos
     python -m services.file_reader --help
 
-Cada PDF vira um .txt de mesmo nome, na mesma pasta (ou em --saida).
+Cada documento vira um .txt de mesmo nome, na mesma pasta (ou em --saida).
 """
 
 import argparse
 import contextlib
+import email
+import email.policy
 import logging
 import multiprocessing
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import unicodedata
 import urllib.request
+import zipfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pymupdf
 import pymupdf4llm
+from bs4 import BeautifulSoup
 from pymupdf4llm.ocr import OCRMode
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -44,6 +53,9 @@ FUNCTION_WORDS = frozenset(
     .split()
 )
 MIN_LEGIBILITY = 0.12
+
+SUPPORTED_SUFFIXES = (".pdf", ".htm", ".html", ".mht", ".mhtml", ".docx", ".doc")
+WORD_NAMESPACE = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
 class FileReader:
@@ -88,18 +100,41 @@ class FileReader:
 
     def convert(self, pdf_path, output_dir=None, overwrite=False):
         """
-        Gera o .txt de um PDF. Se o .txt já existe e é mais novo que o PDF, não
-        refaz (o OCR é lento), a menos que overwrite=True.
+        Gera o .txt de um documento (PDF ou outro formato de SUPPORTED_SUFFIXES).
+        Se o .txt já existe e é mais novo que o documento, não refaz (o OCR é
+        lento), a menos que overwrite=True.
         """
         pdf_path = Path(pdf_path)
         txt_path = Path(output_dir or pdf_path.parent) / f"{pdf_path.stem}.txt"
         if not overwrite and txt_path.exists() and txt_path.stat().st_mtime >= pdf_path.stat().st_mtime:
             return {"pdf": pdf_path, "txt": txt_path, "skipped": True}
 
-        result = self.read_pdf(pdf_path)
+        result = self.read_document(pdf_path)
         txt_path.parent.mkdir(parents=True, exist_ok=True)
         txt_path.write_text(result["text"], encoding="utf-8")
         return {"pdf": pdf_path, "txt": txt_path, "skipped": False, **result}
+
+    def read_document(self, path):
+        """
+        Lê um documento de qualquer formato de SUPPORTED_SUFFIXES e retorna o
+        mesmo dicionário de read_pdf. Fora do PDF não há páginas nem OCR.
+        """
+        path = Path(path)
+        suffix = path.suffix.lower()
+        if suffix == ".pdf":
+            return self.read_pdf(path)
+        if suffix in (".htm", ".html"):
+            text = self._html_text(path.read_bytes())
+        elif suffix in (".mht", ".mhtml"):
+            text = self._mht_text(path.read_bytes())
+        elif suffix == ".docx":
+            text = self._docx_text(path)
+        elif suffix == ".doc":
+            text = self._doc_text(path)
+        else:
+            raise ValueError(f"formato {suffix or 'sem extensão'} não suportado")
+        text = self.clean_text(text)
+        return {"text": text, "pages": None, "ocr_pages": [], "legibility": _legibility(text)}
 
     def read_pdf(self, pdf_path):
         """
@@ -201,6 +236,62 @@ class FileReader:
             urllib.request.urlretrieve(self.TESSDATA_URL.format(lang), partial)
             partial.rename(model)
         return str(folder)
+
+    # ------------------------------------------------- outros formatos
+
+    @staticmethod
+    def _html_text(data):
+        """Texto de uma página HTML; o BeautifulSoup descobre o encoding (meta ou detecção)."""
+        soup = BeautifulSoup(data, "html.parser")
+        # o servidor de dados do INPE (dataserver-coids) injeta o próprio
+        # cabeçalho e uma caixa de busca no começo das páginas que serve
+        for tag in soup(["script", "style", "head", "noscript", "input"]) + soup.select("header.top-header"):
+            tag.decompose()
+        for tag in soup.find_all(["p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"]):
+            tag.append("\n\n" if tag.name != "br" else "\n")
+        return soup.get_text()
+
+    @classmethod
+    def _mht_text(cls, data):
+        """Página salva pelo navegador num arquivo só (.mht): um e-mail MIME com o HTML dentro."""
+        message = email.message_from_bytes(data, policy=email.policy.default)
+        part = message.get_body(preferencelist=("html", "plain"))
+        if part is None:
+            raise ValueError("arquivo .mht sem conteúdo HTML ou texto")
+        content = part.get_content()
+        return cls._html_text(content) if part.get_content_subtype() == "html" else content
+
+    @staticmethod
+    def _docx_text(path):
+        """Parágrafos de um .docx (um zip com XML), sem depender do python-docx."""
+        with zipfile.ZipFile(path) as docx:
+            root = ElementTree.fromstring(docx.read("word/document.xml"))
+        paragraphs = []
+        for paragraph in root.iter(f"{WORD_NAMESPACE}p"):
+            parts = []
+            for node in paragraph.iter():
+                if node.tag == f"{WORD_NAMESPACE}t":
+                    parts.append(node.text or "")
+                elif node.tag == f"{WORD_NAMESPACE}tab":
+                    parts.append(" ")
+            paragraphs.append("".join(parts))
+        return "\n\n".join(paragraphs)
+
+    @staticmethod
+    def _doc_text(path):
+        """
+        .doc (Word 97-2003) é um formato binário sem leitor em Python puro;
+        usamos o antiword, se estiver instalado (apt install antiword).
+        """
+        if not shutil.which("antiword"):
+            raise ValueError("arquivos .doc precisam do antiword (sudo apt install antiword)")
+        result = subprocess.run(
+            ["antiword", "-m", "UTF-8.txt", "-w", "0", str(path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+        if result.returncode != 0:
+            raise ValueError(f"o antiword não conseguiu ler o arquivo: {result.stderr.strip()}")
+        return result.stdout
 
     # ----------------------------------------------------------- limpeza
 
@@ -352,21 +443,21 @@ def _ocr_page(pdf_path, page_number, dpi, languages, tessdata):
     return best[1]
 
 
-def _find_pdfs(paths):
+def _find_documents(paths):
     for path in map(Path, paths):
         if path.is_dir():
-            yield from sorted(p for p in path.iterdir() if p.suffix.lower() == ".pdf")
-        elif path.suffix.lower() == ".pdf" and path.exists():
+            yield from sorted(p for p in path.iterdir() if p.suffix.lower() in SUPPORTED_SUFFIXES)
+        elif path.suffix.lower() in SUPPORTED_SUFFIXES and path.exists():
             yield path
         else:
-            logging.warning("Ignorado (não é PDF ou não existe): %s", path)
+            logging.warning("Ignorado (formato não suportado ou não existe): %s", path)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Converte PDFs em .txt (com OCR nas páginas escaneadas) para o pipeline de simplificação com LLM.",
+        description="Converte PDFs (com OCR nas páginas escaneadas) e páginas HTML/Word em .txt para o pipeline de simplificação com LLM.",
     )
-    parser.add_argument("caminhos", nargs="*", default=[DATA_DIR], help=f"PDFs ou pastas com PDFs (padrão: {DATA_DIR})")
+    parser.add_argument("caminhos", nargs="*", default=[DATA_DIR], help=f"documentos ou pastas com documentos (padrão: {DATA_DIR})")
     parser.add_argument("--saida", help="pasta dos .txt (padrão: a mesma de cada PDF)")
     parser.add_argument("--sobrescrever", action="store_true", help="refaz mesmo os .txt que já estão atualizados")
     parser.add_argument(
@@ -382,7 +473,7 @@ def main(argv=None):
     reader = FileReader(args.idiomas, args.dpi, workers=args.processos, force_ocr=args.forcar_ocr)
 
     failures = 0
-    for pdf_path in _find_pdfs(args.caminhos):
+    for pdf_path in _find_documents(args.caminhos):
         start = time.time()
         try:
             result = reader.convert(pdf_path, args.saida, overwrite=args.sobrescrever or args.forcar_ocr)
@@ -394,9 +485,10 @@ def main(argv=None):
             logging.info("--    %s: .txt já atualizado (use --sobrescrever para refazer)", pdf_path.name)
             continue
         ocr = f", OCR nas págs. {', '.join(map(str, result['ocr_pages']))}" if result["ocr_pages"] else ""
+        pages = f"{result['pages']} págs.{ocr}, " if result["pages"] else ""
         logging.info(
-            "ok    %s -> %s (%d págs.%s, %d caracteres, %.1f s)",
-            pdf_path.name, result["txt"].name, result["pages"], ocr, len(result["text"]), time.time() - start,
+            "ok    %s -> %s (%s%d caracteres, %.1f s)",
+            pdf_path.name, result["txt"].name, pages, len(result["text"]), time.time() - start,
         )
         if result["legibility"] is not None and result["legibility"] < MIN_LEGIBILITY:
             logging.warning(

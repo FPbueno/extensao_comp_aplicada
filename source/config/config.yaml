@@ -5,6 +5,7 @@ configuration_parameters:
   - debug: false
   - scrap_service_route: "/scrapping"
   - simplify_service_route: "/simplify"
+  - publications_service_route: "/publicacoes"
   - scrap_cache_ttl_seconds: 21600
   - urls_data_scraping: "http://bibdigital.sid.inpe.br"
   - queimadas_authors: ["Alberto Waingort Setzer", "Renata Libonati", "Fabiano Morelli", "Fillipe Pereira Bueno de Almeida", "Caíque Frederico Pereira de Moura", "Fabrício Galende Marques de Carvalho", "Elisa Beninca Martins", "Ryan Alves de Quadros"]
@@ -23,3 +24,35 @@ configuration_parameters:
       for indispensável, explique-o em poucas palavras. Use somente as informações do
       texto recebido, sem inventar dados, números ou conclusões. Não use títulos,
       listas nem formatação markdown.
+  # Acervo "Produções Técnicas e Científicas" do programa (python -m services.publications).
+  # Caminhos relativos a source/; os documentos baixados ficam fora do git.
+  - publications_url: "https://dataserver-coids.inpe.br/queimadas/queimadas/Publicacoes-Impacto/documentos/"
+  - publications_bibliography: "pub_queimadas.pdf"
+  # listas de publicações, e não publicações
+  - publications_ignore: ["pub_queimadas.pdf", "pub_queimadas_DE3os.pdf"]
+  - publications_dir: "data/publicacoes"
+  - publications_catalog: "data/catalogo_publicacoes.json"
+  - summary_prompt: >-
+      Você recebe um trecho de um documento técnico-científico do Programa Queimadas
+      do INPE (artigo, relatório, tese, apresentação ou notícia), extraído
+      automaticamente de um PDF; ele pode ter erros de OCR, tabelas soltas e
+      legendas de figuras. Escreva um resumo técnico e fiel do trecho, em português
+      do Brasil, em um único parágrafo de até 150 palavras, com o objetivo do
+      trabalho, os dados e métodos usados e os principais resultados ou conclusões
+      que aparecerem no trecho. Use somente informações do trecho, sem inventar
+      números, nomes ou conclusões. Ignore referências bibliográficas,
+      agradecimentos e trechos ilegíveis. Não use títulos, listas nem formatação
+      markdown.
+  - summary_combine_prompt: >-
+      Você recebe resumos de trechos de um mesmo documento técnico-científico do
+      Programa Queimadas do INPE. Junte-os em um único resumo técnico, em português
+      do Brasil, em um parágrafo de até 200 palavras, que diga qual é o objetivo do
+      trabalho, como ele foi feito e quais são os principais resultados ou
+      conclusões. Elimine repetições e use somente as informações dos resumos
+      recebidos, sem inventar dados. Não use títulos, listas nem formatação
+      markdown.
+  - title_prompt: >-
+      Você recebe o começo de um documento técnico-científico. Responda apenas com
+      o título do documento, exatamente como ele aparece no texto, sem aspas, sem
+      comentários e sem traduzir. Se não houver um título claro, responda apenas
+      com a palavra NENHUM.

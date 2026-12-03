@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
-import { baseReferenceType, normalize, searchableText, SORT_OPTIONS } from '../utils/articles'
+import { baseReferenceType, normalize, searchableText, SORT_OPTIONS, sourceKey } from '../utils/articles'
 
-const INITIAL_FILTERS = { query: '', type: 'all', researcher: 'all', sort: 'recent' }
+const INITIAL_FILTERS = { query: '', type: 'all', researcher: 'all', source: 'all', sort: 'recent' }
 
 export function useCatalogFilters(articles) {
   const [filters, setFilters] = useState(INITIAL_FILTERS)
@@ -24,6 +24,7 @@ export function useCatalogFilters(articles) {
         ({ article, text }) =>
           (filters.type === 'all' || baseReferenceType(article.reference_type) === filters.type) &&
           (filters.researcher === 'all' || article.matched_authors?.includes(filters.researcher)) &&
+          (filters.source === 'all' || sourceKey(article) === filters.source) &&
           terms.every((term) => text.includes(term)),
       )
       .map(({ article }) => article)
@@ -38,10 +39,15 @@ export function useCatalogFilters(articles) {
     () => countValues(articles, (a) => a.matched_authors ?? []),
     [articles],
   )
+  const sourceOptions = useMemo(() => countValues(articles, (a) => [sourceKey(a)]), [articles])
 
-  const isFiltered = filters.query.trim() !== '' || filters.type !== 'all' || filters.researcher !== 'all'
+  const isFiltered =
+    filters.query.trim() !== '' ||
+    filters.type !== 'all' ||
+    filters.researcher !== 'all' ||
+    filters.source !== 'all'
 
-  return { filters, setFilter, resetFilters, filtered, typeOptions, researcherOptions, isFiltered }
+  return { filters, setFilter, resetFilters, filtered, typeOptions, researcherOptions, sourceOptions, isFiltered }
 }
 
 // [{ value, count }] ordenado do mais frequente para o menos frequente

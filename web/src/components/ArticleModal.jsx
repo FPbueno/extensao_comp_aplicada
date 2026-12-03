@@ -3,6 +3,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import {
   faArrowUpRightFromSquare,
   faCircleInfo,
+  faDownload,
   faFlask,
   faLightbulb,
   faRobot,
@@ -10,8 +11,12 @@ import {
   faWandMagicSparkles,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
+import { publicationFileUrl } from '../api'
 import {
   displayName,
+  fileFormatInfo,
+  formatFileSize,
+  isFromCollection,
   isProgramResearcher,
   isRestricted,
   referenceTypeInfo,
@@ -75,6 +80,7 @@ export default function ArticleModal({ article, simplification, onSimplify, onCl
               </Fragment>
             ))}
           </p>
+          {isFromCollection(article) && <OriginalFile article={article} />}
           <button type="button" className={styles.close} onClick={close} aria-label="Fechar">
             <FontAwesomeIcon icon={faXmark} />
           </button>
@@ -106,12 +112,89 @@ export default function ArticleModal({ article, simplification, onSimplify, onCl
   )
 }
 
+// Documento original de uma publicação do acervo: formato, tamanho e download
+function OriginalFile({ article }) {
+  const file = fileFormatInfo(article)
+  const details = [file.label, formatFileSize(article.size), article.pages && `${article.pages} págs.`]
+
+  return (
+    <div className={styles.fileBar}>
+      <span className={styles.fileIcon} aria-hidden="true">
+        <FontAwesomeIcon icon={file.icon} />
+      </span>
+      <div className={styles.fileInfo}>
+        <span className={styles.fileTitle}>Documento original em {file.name}</span>
+        <span className={styles.fileMeta}>{details.filter(Boolean).join(' · ')}</span>
+      </div>
+      <div className={styles.fileActions}>
+        {article.downloadable ? (
+          <a className={styles.downloadButton} href={publicationFileUrl(article.file)} download={article.file}>
+            <FontAwesomeIcon icon={faDownload} /> Baixar
+          </a>
+        ) : (
+          article.link && (
+            <a className={styles.downloadButton} href={article.link} target="_blank" rel="noopener noreferrer">
+              <FontAwesomeIcon icon={faArrowUpRightFromSquare} /> Abrir
+            </a>
+          )
+        )}
+        {article.downloadable && article.link && (
+          <a
+            className={styles.fileLink}
+            href={article.link}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Abrir no servidor de dados do INPE"
+            aria-label="Abrir o documento no servidor de dados do INPE"
+          >
+            <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
+          </a>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function SimplifiedView({ article, simplification, onSimplify, onShowTechnical }) {
   const technicalLink = (
     <button type="button" className={styles.linkButton} onClick={onShowTechnical}>
       versão técnica
     </button>
   )
+
+  // documentos do acervo: a explicação foi gerada antes, pelo pipeline do back
+  if (isFromCollection(article)) {
+    if (!article.simplified) {
+      return (
+        <div className={styles.notice}>
+          <FontAwesomeIcon icon={faCircleInfo} />
+          <p>
+            Não foi possível extrair texto legível deste documento (por exemplo, um pôster só com
+            imagens ou uma digitalização de baixa qualidade), por isso ainda não há explicação
+            simplificada. Veja os dados na {technicalLink} ou abra o documento original.
+          </p>
+        </div>
+      )
+    }
+    const basis =
+      article.summary_source === 'resumo do autor'
+        ? 'a partir do resumo escrito pelos autores'
+        : 'a partir de trechos do texto completo do documento'
+    return (
+      <>
+        <div className={styles.simplified}>
+          <RichText text={article.simplified} />
+        </div>
+        <p className={styles.disclaimer}>
+          <FontAwesomeIcon icon={faRobot} />
+          <span>
+            Texto gerado automaticamente por Inteligência Artificial {basis} e pode conter
+            imprecisões. Em caso de dúvida, consulte a {technicalLink} ou o documento original.
+          </span>
+        </p>
+      </>
+    )
+  }
 
   if (!article.abstract) {
     return (
@@ -185,11 +268,16 @@ function SimplifiedView({ article, simplification, onSimplify, onShowTechnical }
 }
 
 function TechnicalView({ article, type, authors }) {
+  const fromCollection = isFromCollection(article)
   const details = [
     ['Tipo', type.label],
     ['Ano', article.year],
     ['Autores', authors.map(displayName).join('; ')],
     ['Pesquisadores do programa', article.matched_authors?.join(', ')],
+    ['Referência', article.citation],
+    ['Seção na bibliografia do programa', article.category],
+    ['Fonte', fromCollection && 'Acervo de documentos do Programa Queimadas'],
+    ['Arquivo', article.file && <code>{article.file}</code>],
     [
       'DOI',
       article.doi && (
@@ -205,11 +293,30 @@ function TechnicalView({ article, type, authors }) {
 
   return (
     <>
-      <h3 className={styles.sectionLabel}>Resumo original</h3>
-      {article.abstract ? (
-        <p className={styles.abstract}>{article.abstract}</p>
+      {article.abstract || !article.summary ? (
+        <>
+          <h3 className={styles.sectionLabel}>Resumo original</h3>
+          {article.abstract ? (
+            <p className={styles.abstract}>{article.abstract}</p>
+          ) : (
+            <p className={styles.muted}>
+              {fromCollection ? 'Resumo não disponível no documento.' : 'Resumo não disponível no BibDigital.'}
+            </p>
+          )}
+        </>
       ) : (
-        <p className={styles.muted}>Resumo não disponível no BibDigital.</p>
+        <>
+          <h3 className={styles.sectionLabel}>Resumo técnico gerado por IA</h3>
+          <p className={styles.abstract}>{article.summary}</p>
+          <p className={styles.disclaimer}>
+            <FontAwesomeIcon icon={faRobot} />
+            <span>
+              Este documento não tem um resumo dos autores. O resumo acima foi gerado automaticamente
+              por Inteligência Artificial a partir de trechos do texto completo; para a versão
+              técnica integral, abra o documento original.
+            </span>
+          </p>
+        </>
       )}
 
       <h3 className={styles.sectionLabel}>Dados da publicação</h3>
@@ -222,7 +329,8 @@ function TechnicalView({ article, type, authors }) {
         ))}
       </dl>
 
-      {article.link && (
+      {/* no acervo, o documento original fica no cabeçalho (OriginalFile) */}
+      {article.link && !fromCollection && (
         <a className={styles.primaryButton} href={article.link} target="_blank" rel="noopener noreferrer">
           <FontAwesomeIcon icon={faArrowUpRightFromSquare} /> Acessar publicação original
         </a>

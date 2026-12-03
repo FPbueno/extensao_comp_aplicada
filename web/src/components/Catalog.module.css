@@ -20,8 +20,18 @@
 
 .fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 260px) minmax(0, 180px);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 240px) minmax(0, 240px) minmax(0, 170px);
   gap: 0.75rem;
+}
+
+@media (max-width: 1100px) {
+  .fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .searchField {
+    grid-column: 1 / -1;
+  }
 }
 
 .searchField {
@@ -283,6 +293,48 @@
 }
 
 /* ---------- Erro ---------- */
+
+.sourceNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+  padding: 0.85rem 1.1rem;
+  border: 1px solid var(--secondary-color-200);
+  border-radius: 10px;
+  background: var(--secondary-color-50);
+  color: var(--neutral-gray-700);
+  font-size: var(--font-size-sm);
+}
+
+.sourceNotice p {
+  margin: 0;
+}
+
+.sourceNotice > svg {
+  margin-top: 0.2rem;
+  color: var(--secondary-color-600);
+}
+
+.sourceError {
+  border-color: var(--primary-color-200);
+  background: var(--feedback-error-weak);
+}
+
+.sourceError > svg {
+  color: var(--feedback-error);
+}
+
+.inlineButton {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary-color-700);
+  font: inherit;
+  font-weight: var(--font-weight-bold);
+  text-decoration: underline;
+  cursor: pointer;
+}
 
 .errorBox {
   display: flex;

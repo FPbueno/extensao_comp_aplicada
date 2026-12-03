@@ -3,3 +3,5 @@
 __pycache__/
 node_modules/
 dist/
+# documentos baixados do acervo (~620 MB) e textos extraídos; o catálogo é versionado
+source/data/publicacoes/

@@ -11,7 +11,7 @@ import { useSimplifications } from './hooks/useSimplifications'
 import { articleKey } from './utils/articles'
 
 export default function App() {
-  const { status, articles, error, reload } = useArticles()
+  const { status, articles, error, pending, failed, reload } = useArticles()
   const catalog = useCatalogFilters(articles)
   const [simplifications, simplify] = useSimplifications()
   const [selected, setSelected] = useState(null)
@@ -31,6 +31,8 @@ export default function App() {
         <Catalog
           status={status}
           error={error}
+          pending={pending}
+          failed={failed}
           onRetry={reload}
           articles={articles}
           catalog={catalog}

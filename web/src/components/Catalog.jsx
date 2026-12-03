@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import {
+  faCircleNotch,
   faEraser,
   faFire,
   faMagnifyingGlass,
@@ -9,28 +10,32 @@ import {
 } from '@fortawesome/free-solid-svg-icons'
 import ArticleCard from './ArticleCard'
 import SectionTitle from './SectionTitle'
-import { articleKey, referenceTypeInfo, SORT_OPTIONS } from '../utils/articles'
+import { articleKey, referenceTypeInfo, SORT_OPTIONS, SOURCES } from '../utils/articles'
 import styles from './Catalog.module.css'
 
 const PAGE_SIZE = 12
 
-export default function Catalog({ status, error, onRetry, articles, catalog, onOpen }) {
+export default function Catalog({ status, error, pending, failed, onRetry, articles, catalog, onOpen }) {
   return (
     <section id="publicacoes" className={`container ${styles.catalog}`} aria-labelledby="publicacoes-titulo">
       <SectionTitle id="publicacoes-titulo">Publicações</SectionTitle>
       <p className={styles.intro}>
-        Artigos, trabalhos em eventos e outras produções de pesquisadores do Programa Queimadas,
-        reunidos a partir da Biblioteca Digital do INPE (BibDigital). Abra uma publicação para ler a
-        explicação simplificada ou a versão técnica original.
+        Artigos, trabalhos em eventos, relatórios e outras produções do Programa Queimadas, reunidos a
+        partir do acervo de documentos do programa (desde 1986) e da Biblioteca Digital do INPE
+        (BibDigital). Abra uma publicação para ler a explicação simplificada ou a versão técnica
+        original.
       </p>
 
       {status === 'loading' && <LoadingState />}
       {status === 'error' && <ErrorState error={error} onRetry={onRetry} />}
+      {status === 'success' && (
+        <SourcesNotice count={articles.length} pending={pending} failed={failed} onRetry={onRetry} />
+      )}
       {status === 'success' &&
         (articles.length === 0 ? (
           <div className={styles.empty}>
             <FontAwesomeIcon icon={faMagnifyingGlass} />
-            <p>Nenhuma publicação dos pesquisadores do programa foi encontrada no BibDigital.</p>
+            <p>Nenhuma publicação do programa foi encontrada.</p>
           </div>
         ) : (
           <>
@@ -50,7 +55,7 @@ export default function Catalog({ status, error, onRetry, articles, catalog, onO
 }
 
 function Toolbar({ catalog }) {
-  const { filters, setFilter, typeOptions, researcherOptions } = catalog
+  const { filters, setFilter, typeOptions, researcherOptions, sourceOptions } = catalog
 
   return (
     <div className={styles.toolbar}>
@@ -82,6 +87,23 @@ function Toolbar({ catalog }) {
           {researcherOptions.map(({ value, count }) => (
             <option key={value} value={value}>
               {value} ({count})
+            </option>
+          ))}
+        </select>
+
+        <label htmlFor="filtro-fonte" className="visually-hidden">
+          Fonte da publicação
+        </label>
+        <select
+          id="filtro-fonte"
+          className={styles.select}
+          value={filters.source}
+          onChange={(event) => setFilter('source', event.target.value)}
+        >
+          <option value="all">Todas as fontes</option>
+          {sourceOptions.map(({ value, count }) => (
+            <option key={value} value={value}>
+              {SOURCES[value]} ({count})
             </option>
           ))}
         </select>
@@ -179,10 +201,52 @@ function Results({ articles, onOpen, onReset, isFiltered }) {
   )
 }
 
+// Fontes que ainda estão carregando ou que falharam, quando o catálogo já tem
+// publicações de outra fonte para mostrar
+function SourcesNotice({ count, pending, failed, onRetry }) {
+  return (
+    <>
+      {pending.length > 0 && <PendingNotice count={count} pending={pending} />}
+      {failed.map(({ label, error }) => (
+        <div key={label} className={`${styles.sourceNotice} ${styles.sourceError}`} role="alert">
+          <FontAwesomeIcon icon={faTriangleExclamation} />
+          <p>
+            Não foi possível carregar as publicações da {label} ({error?.message}).{' '}
+            <button type="button" className={styles.inlineButton} onClick={onRetry}>
+              Tentar novamente
+            </button>
+          </p>
+        </div>
+      ))}
+    </>
+  )
+}
+
+function PendingNotice({ count, pending }) {
+  const elapsed = useElapsedSeconds()
+
+  return (
+    <div className={styles.sourceNotice} role="status">
+      <FontAwesomeIcon icon={faCircleNotch} spin />
+      <p>
+        <strong>
+          {count} {count === 1 ? 'publicação carregada' : 'publicações carregadas'}; ainda buscando as
+          da {pending.join(' e da ')}…
+        </strong>{' '}
+        Elas entram no catálogo assim que chegarem (a primeira consulta depois de reiniciar o servidor
+        pode levar até 2 minutos).{' '}
+        <span className={styles.elapsed}>{formatElapsed(elapsed)}</span>
+      </p>
+    </div>
+  )
+}
+
+function formatElapsed(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
 function LoadingState() {
   const elapsed = useElapsedSeconds()
-  const minutes = Math.floor(elapsed / 60)
-  const seconds = String(elapsed % 60).padStart(2, '0')
 
   return (
     <div role="status">
@@ -191,13 +255,11 @@ function LoadingState() {
           <FontAwesomeIcon icon={faFire} />
         </span>
         <div>
-          <p className={styles.loadingTitle}>Buscando publicações na Biblioteca Digital do INPE…</p>
+          <p className={styles.loadingTitle}>Buscando as publicações do programa…</p>
           <p>
             A primeira consulta reúne os trabalhos de todos os pesquisadores do programa e pode levar
             alguns minutos. Depois disso, os resultados ficam guardados e carregam na hora.{' '}
-            <span className={styles.elapsed}>
-              {minutes}:{seconds}
-            </span>
+            <span className={styles.elapsed}>{formatElapsed(elapsed)}</span>
           </p>
         </div>
       </div>
